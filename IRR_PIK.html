@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>J-Curve & IRR Pricer</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2"></script>
+<style>
+:root{--bg:#ffffff;--card:#f5f5f5;--muted:#555555;--accent:#7c3aed;--border:#cccccc;}
+body{font-family:Inter,system-ui,-apple-system,Segoe UI,Roboto,Arial;margin:0;background:var(--bg);color:#111}
+.wrap{max-width:920px;margin:36px auto;padding:28px;border-radius:14px;background:#fff;box-shadow:0 4px 20px rgba(0,0,0,0.05)}
+h1{margin:0 0 8px;font-size:18px}
+p.lead{margin:0 0 18px;color:var(--muted);text-align:justify}
+.grid{display:grid;grid-template-columns:1fr 360px;gap:20px}
+.card{background:var(--card);padding:16px;border-radius:12px}
+
+.form-table{display:table;width:100%}
+.form-row{display:table-row}
+.form-label{display:table-cell;text-align:right;padding:6px 8px;width:50%;color:var(--muted);font-size:13px;font-weight:bold}
+.form-input{display:table-cell;padding:6px 8px}
+.form-input input,.form-input select{width:100%;padding:8px;border-radius:6px;border:1px solid var(--border);font-size:13px;background:#fff3cd;color:#b00020;font-weight:600;box-sizing:border-box;display:block}
+.form-input input:focus,.form-input select:focus{outline:none;border:1px solid #f59e0b;background:#fffbeb}
+
+button{background:linear-gradient(90deg,var(--accent),#4f46e5);border:none;padding:10px 14px;border-radius:10px;color:white;font-weight:600;cursor:pointer}
+.secondary{background:transparent;border:1px solid var(--border);color:var(--muted)}
+
+.result{padding:16px;border-radius:10px;background:#fff;margin-bottom:12px;box-shadow:0 2px 10px rgba(0,0,0,0.05)}
+.metric{font-size:32px;font-weight:700;color:var(--accent)}
+
+canvas{background:#fff;border-radius:10px;margin-top:10px}
+</style>
+</head>
+<body>
+
+<main class="wrap">
+  <h1>IRR Sensitivity and PIK</h1>
+  <p class="lead">PIK + cash coupon model with XIRR and sensitivity heatmap.</p>
+
+  <div class="grid">
+
+    <section class="card">
+      <div class="form-table">
+        <div class="form-row"><div class="form-label">Initial Investment (€)</div><div class="form-input"><input type="number" id="investment" value="100"></div></div>
+        <div class="form-row"><div class="form-label">Holding Period</div><div class="form-input"><input type="number" id="years" value="5"></div></div>
+        <div class="form-row"><div class="form-label">Cash Coupon (%)</div><div class="form-input"><input type="number" id="coupon" value="6"></div></div>
+        <div class="form-row"><div class="form-label">PIK (%)</div><div class="form-input"><input type="number" id="pik" value="2"></div></div>
+        <div class="form-row"><div class="form-label">Fee (%)</div><div class="form-input"><input type="number" id="fee" value="2"></div></div>
+        <div class="form-row"><div class="form-label">Exit Multiple</div><div class="form-input"><input type="number" id="multiple" value="1"></div></div>
+        <div class="form-row"><div class="form-label">Frequency</div><div class="form-input"><select id="frequency"><option value="1">Annual</option><option value="2">Semi</option><option value="4">Quarterly</option></select></div></div>
+      </div>
+
+      <div style="margin-top:12px;display:flex;gap:8px">
+        <button onclick="runModel()">Run</button>
+        <button class="secondary" onclick="resetModel()">Clear</button>
+      </div>
+
+      <canvas id="chart" height="140"></canvas>
+
+      <div style="margin-top:20px">
+        <div style="font-weight:600;margin-bottom:6px">IRR Sensitivity</div>
+        <div id="sensitivity"></div>
+      </div>
+
+    </section>
+
+    <aside class="card">
+      <div class="result"><div>IRR</div><div class="metric" id="irrResult">–</div></div>
+      <div class="result"><div id="summary">Run simulation</div></div>
+    </aside>
+
+  </div>
+</main>
+
+<script>
+let chart;
+
+function computeXIRR(cashflows, dates){
+  let rate=0.1;
+  for(let i=0;i<100;i++){
+    let npv=0,dnpv=0;
+    for(let t=0;t<cashflows.length;t++){
+      let dt=(dates[t]-dates[0])/(365*24*60*60*1000);
+      npv+=cashflows[t]/Math.pow(1+rate,dt);
+      dnpv-=dt*cashflows[t]/Math.pow(1+rate,dt+1);
+    }
+    if(Math.abs(npv)<1e-6) break;
+    rate-=npv/dnpv;
+  }
+  return rate;
+}
+
+function runModel(){
+  let inv=+investment.value;
+  let yrs=+years.value;
+  let c=+coupon.value/100;
+  let p=+pik.value/100;
+  let f=+fee.value/100;
+  let m=+multiple.value;
+  let freq=+frequency.value;
+
+  let periods=yrs*freq;
+  let notional=inv;
+  let cf=[-inv+inv*f];
+
+  for(let t=1;t<=periods;t++){
+    notional*=(1+p/freq);
+    cf.push(notional*(c/freq));
+  }
+  cf[periods]+=notional*m;
+
+  let dates=[new Date()];
+  for(let t=1;t<=periods;t++){
+    let d=new Date();
+    d.setDate(d.getDate() + (365/freq)*t);
+    dates.push(d);
+  }
+
+  let irr=computeXIRR(cf,dates);
+
+  let cum=[],sum=0;
+  cf.forEach(x=>{sum+=x;cum.push(sum)});
+
+  irrResult.innerHTML=(irr*100).toFixed(2)+"%";
+  summary.innerHTML="Final P&L: "+sum.toFixed(0);
+
+  if(chart) chart.destroy();
+  chart=new Chart(document.getElementById("chart"),{
+    type:'bar',
+    data:{
+      labels:cf.map((_,i)=>i),
+      datasets:[
+        {
+          type:'bar',
+          label:'Cash Flows',
+          data:cf,
+          backgroundColor:'#60a5fa',
+          order:2
+        },
+        {
+          type:'line',
+          label:'J-Curve',
+          data:cum,
+          borderColor:'#ef4444',
+          tension:0.3,
+          order:1
+        }
+      ]
+    },
+    options:{
+      plugins:{
+        legend:{display:true},
+        datalabels:{formatter:(v)=>Number(v).toFixed(1)}
+      }
+    },
+    plugins:[ChartDataLabels]
+  });
+
+  buildSensitivity(inv,yrs,f,m,freq);
+}
+
+function computeIRRForParams(inv,yrs,c,p,f,m,freq){
+  let periods=yrs*freq;
+  let notional=inv;
+  let cf=[-inv+inv*f];
+  for(let t=1;t<=periods;t++){
+    notional*=(1+p/freq);
+    cf.push(notional*(c/freq));
+  }
+  cf[periods]+=notional*m;
+
+  let dates=[new Date()];
+  for(let t=1;t<=periods;t++){
+    let d=new Date();
+    d.setDate(d.getDate() + (365/freq)*t);
+    dates.push(d);
+  }
+  return computeXIRR(cf,dates);
+}
+
+function buildSensitivity(inv,yrs,f,m,freq){
+  let basePik=+pik.value/100;
+  let baseCpn=+coupon.value/100;
+
+  function range(b){
+    let min=Math.max(0,b-0.05);
+    let max=b+0.05;
+    let step=(max-min)/4;
+    return Array.from({length:5},(_,i)=>min+i*step);
+  }
+
+  let pikRange=range(basePik);
+  let cpnRange=range(baseCpn);
+
+  let values=[],min=Infinity,max=-Infinity;
+
+  cpnRange.forEach(c=>{
+    let row=[];
+    pikRange.forEach(p=>{
+      let irr=computeIRRForParams(inv,yrs,c,p,f,m,freq);
+      row.push(irr);
+      min=Math.min(min,irr);
+      max=Math.max(max,irr);
+    });
+    values.push(row);
+  });
+
+  function color(v){
+    let t=(v-min)/(max-min||1);
+    let r=Math.round(255*(1-t));
+    let g=Math.round(180*t);
+    return 'rgb(' + r + ',' + g + ',100)';
+  }
+
+  let html="<table style='border-collapse:collapse;font-size:12px'>";
+  html+="<tr><td></td>";
+  pikRange.forEach(p=>{html+="<td>PIK "+(p*100).toFixed(1)+"%</td>"});
+  html+="</tr>";
+
+  values.forEach((row,i)=>{
+    html+="<tr><td>"+(cpnRange[i]*100).toFixed(1)+"%</td>";
+    row.forEach(v=>{
+      html+="<td style='background:"+color(v)+";color:white'>"+(v*100).toFixed(1)+"%</td>";
+    });
+    html+="</tr>";
+  });
+
+  html+="</table>";
+  sensitivity.innerHTML=html;
+}
+
+function resetModel(){ location.reload(); }
+  </script>
+  <footer style="margin:40px auto 20px;max-width:920px;text-align:center;font-size:12px;color:#777;font-style:italic;">
+    © Quantik.org. All rights reserved. This model, including its code and associated intellectual property, is the exclusive property of Quantik.org and may not be copied, distributed, or replicated without prior written consent. Use of this calculator implies acceptance of these terms.
+  </footer>
+</body>
+</html>
